@@ -11,6 +11,7 @@ from pydantic import BaseModel
 from .audio import MAX_TOTAL_BYTES, AudioError, delete_audio, resolve, store_audio, valid_audio_path
 from .enrichment import EDIT_LEVELS, PROVIDERS, MissingKeyError, enrich
 from .transcription import transcribe
+from .vocabulary import invalidate as invalidate_vocabulary
 from .integrations import sync_entry, update_remote, delete_remote
 from .ratelimit import RateLimiter
 from .recorded import clean_client_id
@@ -130,7 +131,8 @@ async def transcribe_audio(file: UploadFile = File(...), language: str = Form("a
 
     suffix = mimetypes.guess_extension(base_type) or ".audio"
     audio_bytes = await file.read()
-    text = transcribe(audio_bytes, suffix=suffix, language=lang)
+    # recognition takes seconds to minutes: keep the event loop free for /health and the rest
+    text = await run_in_threadpool(transcribe, audio_bytes, suffix=suffix, language=lang)
     return {"text": text}
 
 
@@ -216,6 +218,7 @@ async def save(req: SaveRequest):
     if links and saved.get("id") is not None:
         await run_in_threadpool(set_entry_links, saved["id"], links)
     result = {**saved, **links}
+    invalidate_vocabulary()
     return {**result, "sync": sync} if sync else result
 
 
@@ -263,6 +266,7 @@ async def patch_entry(entry_id: int, changes: dict):
     if row is None:
         raise HTTPException(status_code=404, detail="Entry not found")
     sync = await run_in_threadpool(update_remote, row)
+    invalidate_vocabulary()
     return {**row, "sync": sync} if sync else row
 
 

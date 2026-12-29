@@ -21,7 +21,7 @@ iPhone/Mac ──► PWA  https://ewgen15.github.io/whisper/   (GitHub Pages, п
         https://homeserver.tail54ecf6.ts.net   (Tailscale Funnel → публічний!)
                 ▼
    Міні-PC (Ubuntu, Docker, ~/whisper/backend): FastAPI
-      POST /transcribe   faster-whisper small, CPU; необов'язкове поле language (uk|en, інакше автовизначення)
+      POST /transcribe   faster-whisper small, CPU, або сервіс Transcribator (TRANSCRIBE_BACKEND); необов'язкове поле language (uk|en, інакше автовизначення)
       POST /enrich       provider openai|anthropic (ключ з заголовка X-OpenAI-Key / X-Anthropic-Key або з .env), edit_level none|light|full: для full спершу gpt-4o править слова за контекстом, потім GPT-4o-mini → JSON з полями запису; recorded_at (ISO з часовою зоною, час початку запису) — з нього рахується time_of_day
       POST /audio        сегменти одного запису → один Opus-файл у AUDIO_DIR (ffmpeg), повертає audio_path
       GET  /entries/id/audio  віддає аудіо запису
@@ -83,6 +83,8 @@ docker run --rm -v "$PWD:/repo" -w /repo/backend python:3.11-slim sh -c \
 | `API_KEY` | якщо задано — усі запити (крім `OPTIONS` і `/health`) вимагають заголовок `X-API-Key`. Користувач вводить його в налаштуваннях застосунку. Бекенд **публічний** (Funnel), тому не вимикай |
 | `ANTHROPIC_API_KEY` | необов'язково: ключ Claude за замовчуванням для `provider=anthropic`. Ключ із налаштувань застосунку (заголовок `X-Anthropic-Key`) має пріоритет. Моделі: `PROVIDERS` в `enrichment.py` (Sonnet — правка, Haiku — поля) |
 | `AUDIO_DIR` | куди `/audio` кладе файли (за замовчуванням `/data/audio`; у Docker це `~/whisper/audio` на хості, том із `docker-compose.yml`). Папку треба бекапити |
+| `TRANSCRIBE_BACKEND` | `local` (за замовчуванням) або `service`: аудіо йде в Transcribator (`TRANSCRIBATOR_URL`, `TRANSCRIBATOR_KEY`); будь-який його збій чи запис довший за 180 с — розпізнає локальна модель. Деталі: `MIGRATION-TO-TRANSCRIBATOR.md` |
+| `TRANSCRIBE_VOCABULARY` | базові терміни через кому для розпізнавання й правки тексту; `vocabulary.py` сам додає назви латиницею, що є щонайменше у двох записах |
 | `VECTOR_ENABLED=true` | `/save` додатково пише в `documents` + `embeddings` |
 | `NOTION_ENABLED=true`, `NOTION_TOKEN`, (`NOTION_DATABASE_ID`) | `/save` додатково створює сторінку в Notion |
 

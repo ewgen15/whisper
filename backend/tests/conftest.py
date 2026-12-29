@@ -132,3 +132,11 @@ def notion(monkeypatch):
     fake = FakeNotion()
     monkeypatch.setattr(integrations.httpx, "request", fake)
     return fake
+
+
+@pytest.fixture(autouse=True)
+def no_vocabulary_reads(monkeypatch):
+    """The vocabulary reads saved entries; tests must not reach for a database."""
+    from app import vocabulary
+    monkeypatch.setattr(vocabulary, "get_entries", lambda limit=500: [])
+    vocabulary.invalidate()

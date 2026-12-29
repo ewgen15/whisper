@@ -7,6 +7,7 @@ from openai import OpenAI
 
 from .recorded import parse_recorded_at
 from .scales import SCALES, clean_scale, derive_state
+from .vocabulary import get_vocabulary
 
 client = OpenAI(api_key=os.environ["OPENAI_API_KEY"])
 
@@ -177,9 +178,14 @@ _CORRECTION_EXAMPLE_OUT = "Сьогодні тестували нову моде
 
 def correct_transcript(raw_text: str, provider: str = "openai", api_key: str | None = None) -> str:
     """Context-aware fix of misheard words. Falls back to the raw text if the call fails."""
+    system = _CORRECTION_PROMPT
+    vocabulary = get_vocabulary()
+    if vocabulary:
+        system += ("\nСловник автора (пиши ці терміни саме так; не замінюй один на інший і не вставляй туди, "
+                   f"де їх не казали): {vocabulary}.\n")
     try:
         corrected = _complete(
-            provider, api_key, "correct", _CORRECTION_PROMPT,
+            provider, api_key, "correct", system,
             [
                 {"role": "user", "content": _CORRECTION_EXAMPLE_IN},
                 {"role": "assistant", "content": _CORRECTION_EXAMPLE_OUT},
