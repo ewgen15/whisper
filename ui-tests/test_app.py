@@ -735,3 +735,44 @@ def test_splitting_can_be_switched_off(open_app):
     page.locator("#recBtn").dispatch_event("click")
     expect(page.locator("#rvTitle")).to_have_value("Відновлена думка")
     assert len(calls) == 1
+
+
+def test_transcription_progress_shows_parts_and_percent(open_app):
+    held = []
+
+    def slow(route):
+        held.append(route)   # answered by the test, one part at a time
+
+    page = open_app(transcribe=slow, init_script=FAKE_MIC)
+    page.locator("#recBtn").dispatch_event("click")
+    expect(page.locator("#btnWrap")).to_have_class(re.compile("rec"))
+    page.wait_for_timeout(300)
+    page.locator("#pauseBtn").dispatch_event("click")
+    page.wait_for_timeout(300)
+    page.locator("#pauseBtn").dispatch_event("click")
+    page.wait_for_timeout(300)
+    page.locator("#recBtn").dispatch_event("click")
+    text = page.locator("#rvProgText")
+    expect(text).to_contain_text("частина 1 з 2")
+    expect(text).to_contain_text("%")
+    ok = {"headers": {"access-control-allow-origin": "*"}, "json": {"text": "текст"}}
+    held[0].fulfill(**ok)
+    expect(text).to_contain_text("частина 2 з 2")
+    page.wait_for_timeout(200)
+    held[1].fulfill(**ok)
+    expect(page.locator("#rvTitle")).to_have_value("Відновлена думка")
+    expect(page.locator(".rv-prog")).to_be_hidden()
+
+
+def test_a_single_part_shows_only_the_percent(open_app):
+    held = []
+    page = open_app(transcribe=held.append, init_script=FAKE_MIC)
+    page.locator("#recBtn").dispatch_event("click")
+    expect(page.locator("#btnWrap")).to_have_class(re.compile("rec"))
+    page.wait_for_timeout(300)
+    page.locator("#recBtn").dispatch_event("click")
+    text = page.locator("#rvProgText")
+    expect(text).to_contain_text("≈")
+    expect(text).not_to_contain_text("частина")
+    held[0].fulfill(headers={"access-control-allow-origin": "*"}, json={"text": "текст"})
+    expect(page.locator(".rv-prog")).to_be_hidden()

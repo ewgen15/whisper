@@ -594,6 +594,11 @@ body.has-banner .hdr {
 .rv-err { display: none; background: var(--card-bg); border-radius: 16px; padding: 16px; margin-top: 14px; }
 .rv-err b { font-weight: 500; display: block; margin-bottom: 4px; }
 .rv-err p { font-size: 0.84rem; opacity: 0.7; line-height: 1.5; }
+.rv-prog { display: none; margin-top: 10px; font-size: 0.72rem; }
+#review[data-s="transcribing"] .rv-prog { display: block; }
+.rv-prog-bar { height: 4px; border-radius: 2px; background: rgba(0,0,0,0.08); overflow: hidden; }
+.rv-prog-bar i { display: block; height: 100%; width: 0; background: var(--plum); border-radius: 2px; transition: width 0.5s linear; }
+.rv-prog-t { margin-top: 6px; opacity: 0.55; text-align: center; font-variant-numeric: tabular-nums; }
 #review[data-s="error"] .rv-err { display: block; }
 #review[data-s="error"] .rv-steps, #review[data-s="error"] .rv-paper { display: none; }
 
@@ -918,6 +923,10 @@ body.has-banner .hdr {
       <div class="rv-step" id="rvStep1"><span class="dot"><svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg></span>Транскрибація</div>
       <div class="rv-step" id="rvStep2"><span class="dot"><svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg></span>Аналіз і поля</div>
     </div>
+    <div class="rv-prog">
+      <div class="rv-prog-bar" id="rvProgBar" role="progressbar" aria-label="Транскрибація" aria-valuemin="0" aria-valuemax="100"><i></i></div>
+      <div class="rv-prog-t" id="rvProgText"></div>
+    </div>
 
     <div class="rv-err">
       <b>Не вдалося обробити</b>
@@ -1187,7 +1196,7 @@ function fitScreenHeight() {
 }
 fitScreenHeight();
 addEventListener('resize', fitScreenHeight);
-const APP_VERSION = '2026-12-29.35e21f';
+const APP_VERSION = '2026-12-29.e23c09';
 
 /* ── Error log (last 20, localStorage) ────────────── */
 const ERRLOG_KEY = 'diary_errlog';
@@ -2447,13 +2456,13 @@ function beginSegment() {
 
 // Finishes the segment being recorded; resolves with it (null when nothing was captured)
 function endSegment() {
-  const rec = mediaRecorder, chunks = segChunks;
+  const rec = mediaRecorder, chunks = segChunks, dur = (Date.now() - segStartedAt) / 1000;
   mediaRecorder = null; segChunks = [];
   return new Promise(resolve => {
     const finish = () => {
       const blob = chunks.length ? new Blob(chunks, { type: (rec && rec.mimeType) || 'audio/webm' }) : null;
       if (!blob || !blob.size) return resolve(null);
-      const seg = { idx: rec.idx, blob, text: null, promise: null };
+      const seg = { idx: rec.idx, blob, dur, text: null, promise: null };
       segments.push(seg);
       resolve(seg);
     };
@@ -2575,12 +2584,55 @@ let rvDiscardMode = 'delete';
 
 function rvSetState(s) {
   rv('review').dataset.s = s;
+  if (s !== 'transcribing') stopProgress();
   rv('rvStep1').className = 'rv-step ' + (s === 'transcribing' ? 'act' : s === 'error' ? '' : 'done');
   rv('rvStep2').className = 'rv-step ' + (s === 'analyzing' ? 'act' : (s === 'ready' || s === 'saving') ? 'done' : '');
   const btn = rv('rvSave');
   btn.disabled = !(s === 'ready' || s === 'error');
   btn.textContent = s === 'error' ? 'Повторити' : s === 'saving' ? 'Зберігаємо…' : 'Зберегти';
 }
+
+/* Transcription progress: the parts are exact, the percentage is an estimate from each part's length,
+   corrected by how long earlier requests really took on this device's backend. */
+const SPEED_KEY = 'diary_tr_speed';
+let progTimer = null, progShown = 0;
+function trSpeed() {
+  const v = parseFloat(localStorage.getItem(SPEED_KEY));
+  return v >= 0.2 && v <= 4 ? v : 1;
+}
+// seconds; measured 2026-12-29: 6 s of speech took 17 s, 28 s took 21 s, 54 s took 37 s
+const baseEstimate = seg => 14 + 0.45 * (seg.dur || 30);
+function learnSpeed(seg, took) {
+  const next = Math.min(4, Math.max(0.2, 0.7 * trSpeed() + 0.3 * took / baseEstimate(seg)));
+  try { localStorage.setItem(SPEED_KEY, next.toFixed(3)); } catch {}
+}
+function drawProgress(segs) {
+  const k = trSpeed();
+  let total = 0, spent = 0, left = 0, done = 0, late = false;
+  for (const seg of segs) {
+    const est = k * baseEstimate(seg);
+    total += est;
+    if (seg.text !== null) { done++; spent += est; continue; }
+    const gone = seg.startedAt ? (Date.now() - seg.startedAt) / 1000 : 0;
+    spent += Math.min(gone, est * 0.95);
+    left += Math.max(0, est - gone);
+    if (gone >= est) late = true;
+  }
+  // never 100% before the text is here, and never backwards
+  progShown = Math.max(progShown, Math.min(99, Math.round(100 * spent / (total || 1))));
+  const part = segs.length > 1 ? `частина ${Math.min(done + 1, segs.length)} з ${segs.length} · ` : '';
+  const wait = late ? 'ще трохи…' : `ще ~${Math.max(1, Math.round(left))} с`;
+  rv('rvProgText').textContent = `${part}≈ ${progShown}% · ${wait}`;
+  rv('rvProgBar').firstElementChild.style.width = progShown + '%';
+  rv('rvProgBar').setAttribute('aria-valuenow', progShown);
+}
+function startProgress(segs) {
+  stopProgress();
+  progShown = 0;
+  drawProgress(segs);
+  progTimer = setInterval(() => drawProgress(segs), 500);
+}
+function stopProgress() { clearInterval(progTimer); progTimer = null; }
 
 function rvGrow() {
   const t = rv('rvText'), h = rv('rvTitle');
@@ -2830,10 +2882,12 @@ async function transcribeSegment(seg) {
   fd.append('file', seg.blob, 'recording.webm');
   fd.append('language', getPref('lang'));
   const rec = draftRec, ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), 300000);
+  seg.startedAt = Date.now();
   try {
     const tr = await fetch(`${getBackendUrl()}/transcribe`, { method:'POST', body: fd, headers: authHeaders(), signal: ctl.signal });
     if (!tr.ok) throw new Error(`Transcribe: ${tr.status}`);
     seg.text = (await tr.json()).text || '';
+    learnSpeed(seg, (Date.now() - seg.startedAt) / 1000);
   } finally { clearTimeout(timer); }
   if (draftRec === rec) draftText(seg.idx, seg.text);  // a late reply must not land in the next recording's draft
   return seg.text;
@@ -2855,6 +2909,7 @@ async function processEntry(segs) {
     if (!segs || !segs.length) throw new Error('Аудіо недоступне: iOS зупинила запис (дзвінок, блокування, перемикання застосунку). Запиши ще раз');
     const url = getBackendUrl();
 
+    startProgress(segs);
     for (const seg of segs) {
       if (seg.text !== null) continue;
       if (seg.promise) { try { await seg.promise; } catch {} }
