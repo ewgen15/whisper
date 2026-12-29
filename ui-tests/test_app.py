@@ -1,7 +1,7 @@
 import json
 import re
 
-from conftest import ENRICHED
+from conftest import ENRICHED, ENTRIES
 from playwright.sync_api import expect
 
 CARDS = "#listEntries .entry-card"
@@ -456,11 +456,12 @@ def down(route):
     route.fulfill(status=503, body="down", headers=CORS)
 
 
-def accept(saved):
+def accept(saved, sync=None):
     def handle(route):
         entry = json.loads(route.request.post_data)["entry"]
         saved.append(entry)
-        route.fulfill(json={**entry, "id": 100, "created_at": entry.get("recorded_at")}, headers=CORS)
+        extra = {"sync": sync} if sync else {}
+        route.fulfill(json={**entry, "id": 100, "created_at": entry.get("recorded_at"), **extra}, headers=CORS)
     return handle
 
 
@@ -519,6 +520,7 @@ def test_an_unsent_entry_can_be_deleted_but_not_edited(open_app):
     backend_route(page, "save", down)
     page.locator("#rvSave").click()
     expect(page.locator("#homeEntries")).to_contain_text("не надіслано")
+    page.locator(TOAST).click()  # the sticky warning covers the header until tapped
     page.locator("#homeEntries .entry-card", has_text="Відновлена думка").click()
     expect(page.locator(".det-pending")).to_be_visible()
     expect(page.locator("#detEdit")).to_be_hidden()
@@ -556,3 +558,115 @@ def test_the_recording_time_travels_from_record_to_enrich_and_save(open_app):
     page.locator("#rvSave").click()
     expect(page.locator("#review")).not_to_have_class(re.compile("active"))
     assert bodies[0]["recorded_at"] == page.saves[0]["recorded_at"] < before_stop
+
+
+TOAST = "#toast"
+
+
+def toast_shown(page, kind, text):
+    t = page.locator(TOAST)
+    expect(t).to_have_class(re.compile(rf"\b{kind}\b"))
+    expect(t).to_have_class(re.compile(r"\bon\b"))
+    expect(t).to_have_text(text)
+
+
+def toast_gone(page):
+    expect(page.locator(TOAST)).not_to_have_class(re.compile(r"\bon\b"))
+
+
+AUDIO_OK = {"audio_path": "2026/10/x.opus"}
+
+
+def test_a_saved_entry_shows_one_ok_toast_that_dismisses_itself(open_app):
+    page = review_ready(open_app)
+    backend_route(page, "audio", lambda r: r.fulfill(json=AUDIO_OK, headers=CORS))
+    page.locator("#rvSave").click()
+    expect(page.locator("#review")).not_to_have_class(re.compile("active"))
+    toast_shown(page, "ok", "Запис збережено")
+    toast_gone(page)  # ok lives about 2.5 s
+
+
+def test_sync_failure_after_save_is_a_warning_with_the_list_not_an_alert(open_app):
+    page = review_ready(open_app)
+    dialogs = []
+    page.on("dialog", lambda d: (dialogs.append(d.message), d.dismiss()))
+    backend_route(page, "save", accept([], sync={"notion": "error", "vector": "ok"}))
+    backend_route(page, "audio", lambda r: r.fulfill(json=AUDIO_OK, headers=CORS))
+    page.locator("#rvSave").click()
+    toast_shown(page, "warn", "Збережено в застосунку, але не синхронізовано: notion (error)")
+    assert dialogs == []
+
+
+def test_sync_failure_after_edit_is_a_warning(open_app):
+    page = open_app()
+    open_detail(page, 3)
+    page.evaluate("openEdit()")
+
+    def patched(route):
+        body = json.loads(route.request.post_data)
+        row = next(e for e in ENTRIES if e["id"] == 3)
+        route.fulfill(json={**row, **body, "sync": {"vector": "error"}}, headers=CORS)
+
+    backend_route(page, "entries/3", patched)
+    page.locator("#editSaveBtn").click()
+    toast_shown(page, "warn", "Збережено в застосунку, але не синхронізовано: vector (error)")
+
+
+def test_a_save_the_server_refused_stays_on_the_phone_with_a_sticky_warning(open_app):
+    page = review_ready(open_app)
+    backend_route(page, "save", down)
+    backend_route(page, "audio", down)
+    page.locator("#rvSave").click()
+    expect(page.locator("#review")).not_to_have_class(re.compile("active"))
+    toast_shown(page, "warn", "Сервер не прийняв запис. Він лишився на телефоні й буде надісланий пізніше")
+    page.wait_for_timeout(7000)  # warn lives 6 s, but this one is sticky
+    expect(page.locator(TOAST)).to_have_class(re.compile(r"\bon\b"))
+    page.locator(TOAST).click()
+    toast_gone(page)
+
+
+def test_text_saved_but_audio_failed_shows_a_warning(open_app):
+    page = review_ready(open_app)
+    backend_route(page, "save", accept([]))
+    backend_route(page, "audio", down)
+    page.locator("#rvSave").click()
+    expect(page.locator("#review")).not_to_have_class(re.compile("active"))
+    toast_shown(page, "warn", "Текст збережено, аудіо ще не на сервері. Дошлемо пізніше")
+
+
+def test_no_toast_at_app_start_while_an_entry_is_still_unsent(open_app):
+    page = review_ready(open_app)
+    backend_route(page, "save", down)
+    backend_route(page, "audio", down)
+    page.locator("#rvSave").click()
+    toast_shown(page, "warn", "Сервер не прийняв запис. Він лишився на телефоні й буде надісланий пізніше")
+    page.reload()  # the send fails again at start: nothing was delivered, so no toast
+    expect(page.locator("#homeEntries")).to_contain_text("не надіслано")
+    toast_gone(page)
+
+
+def test_a_background_delivery_shows_one_ok_toast(open_app):
+    page = review_ready(open_app)
+    backend_route(page, "save", down)
+    backend_route(page, "audio", down)
+    page.locator("#rvSave").click()
+    expect(page.locator("#homeEntries")).to_contain_text("не надіслано")
+    page.reload()
+    saved = []
+    backend_route(page, "save", accept(saved))
+    backend_route(page, "audio", lambda r: r.fulfill(json={"audio_path": "2026/10/x.opus"}, headers=CORS))
+    page.evaluate("flushOutbox()")
+    toast_shown(page, "ok", "Запис надіслано")
+    assert len(saved) == 1
+
+
+def test_only_one_toast_shows_and_a_new_one_replaces_the_old(open_app):
+    page = open_app()
+    page.evaluate("toast('warn', 'Перше', { sticky: true })")
+    page.evaluate("toast('err', 'Друге')")
+    toast_shown(page, "err", "Друге")
+    expect(page.locator(TOAST)).to_have_count(1)
+    page.wait_for_timeout(3000)  # err has no timer: it stays until tapped
+    expect(page.locator(TOAST)).to_have_class(re.compile(r"\bon\b"))
+    page.locator(TOAST).click()
+    toast_gone(page)

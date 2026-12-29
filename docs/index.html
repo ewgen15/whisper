@@ -77,6 +77,45 @@ body {
 }
 
 /* ── Header ───────────────────────────────────────── */
+/* ── Toast (one at a time; top, below the safe area and the backend banner) ── */
+.toast {
+  position: fixed;
+  z-index: 1000;
+  top: calc(max(env(safe-area-inset-top, 0px), 16px) + 8px);
+  left: 16px;
+  right: 16px;
+  margin: 0 auto;
+  max-width: 400px;
+  padding: 10px 14px;
+  border-radius: 14px;
+  background: rgba(30, 16, 40, 0.88);
+  color: var(--cream);
+  font-size: 0.85rem;
+  line-height: 1.35;
+  text-align: center;
+  box-shadow: 0 6px 20px rgba(30, 16, 40, 0.22);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+  opacity: 0;
+  transform: translateY(-8px);
+  transition: opacity 0.25s ease, transform 0.25s ease;
+  pointer-events: none;
+}
+body.has-banner .toast {
+  top: calc(max(env(safe-area-inset-top, 0px), 44px) + 40px);
+}
+.toast.on {
+  opacity: 1;
+  transform: none;
+  pointer-events: auto;
+}
+.toast.ok   { box-shadow: inset 3px 0 0 #7BBF8E, 0 6px 20px rgba(30, 16, 40, 0.22); }
+.toast.warn { box-shadow: inset 3px 0 0 #E8B04A, 0 6px 20px rgba(30, 16, 40, 0.22); }
+.toast.err  { box-shadow: inset 3px 0 0 #E0606F, 0 6px 20px rgba(30, 16, 40, 0.22); }
+@media (prefers-reduced-motion: reduce) {
+  .toast { transition: none; }
+}
+
 .hdr {
   display: flex;
   align-items: center;
@@ -772,6 +811,7 @@ body.has-banner .hdr {
 <!-- ═══════════════ SCREENS ═══════════════ -->
 
 <!-- S1: Home -->
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
 <div class="app">
 
 <div class="screen active" id="home">
@@ -1139,7 +1179,7 @@ function fitScreenHeight() {
 }
 fitScreenHeight();
 addEventListener('resize', fitScreenHeight);
-const APP_VERSION = '2026-12-28.3627b3';
+const APP_VERSION = '2026-12-29.867436';
 
 /* ── Error log (last 20, localStorage) ────────────── */
 const ERRLOG_KEY = 'diary_errlog';
@@ -1888,9 +1928,30 @@ function closeEdit() {
   document.getElementById('editSheet').classList.remove('up');
 }
 
+/* ── Toast: kind is ok | warn | err, one at a time (a new one replaces the old). Text goes in as textContent only.
+   ok hides by itself after 2.5 s, warn after 6 s (or never with sticky), err stays until tapped. ── */
+let toastTimer = null;
+function toast(kind, text, opts = {}) {
+  const el = document.getElementById('toast');
+  clearTimeout(toastTimer);
+  el.className = `toast ${kind}`;
+  el.setAttribute('aria-live', kind === 'err' ? 'assertive' : 'polite');
+  el.textContent = text;
+  void el.offsetWidth;  // restart the transition when a toast replaces a visible one
+  el.classList.add('on');
+  const ms = opts.sticky || kind === 'err' ? 0 : kind === 'ok' ? 2500 : 6000;
+  if (ms) toastTimer = setTimeout(hideToast, ms);
+}
+function hideToast() {
+  clearTimeout(toastTimer);
+  document.getElementById('toast').classList.remove('on');
+}
+document.getElementById('toast').addEventListener('click', hideToast);
+
+const syncIssues = sync => Object.entries(sync || {}).filter(([, v]) => v !== 'ok').map(([k, v]) => `${k} (${v})`);
 function syncWarning(sync) {
-  const bad = Object.entries(sync || {}).filter(([, v]) => v !== 'ok');
-  if (bad.length) alert('Збережено в застосунку, але не синхронізовано: ' + bad.map(([k, v]) => `${k} (${v})`).join(', '));
+  const bad = syncIssues(sync);
+  if (bad.length) toast('warn', 'Збережено в застосунку, але не синхронізовано: ' + bad.join(', '));
 }
 
 async function apiEntry(method, id, body) {
@@ -2126,7 +2187,9 @@ async function sendItem(item, keep) {
   } }, 60000);
   if (item.saved && res.status === 404) { await outboxDel(item.clientId); return; }  // deleted meanwhile
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  const row = normalizeEntry(await res.json());
+  const body = await res.json();
+  const row = normalizeEntry(body);
+  deliveredSync.set(item.clientId, body.sync || {});  // the text is on the server; the save screen or flushOutbox reports the result
 
   const wasOpen = currentDetailId === -item.queuedAt;
   const i = ENTRIES.findIndex(e => e.id === row.id || e.id === -item.queuedAt);
@@ -2143,13 +2206,37 @@ function queueJob(job) {
   outboxChain = outboxChain.then(job).catch(e => logError('outbox', e));
   return outboxChain;
 }
+// Toasts only: clientIds of the saves the user is waiting on (saveEntry reports those), the sync result of each send, not yet reported
+const userSaves = new Set();
+const deliveredSync = new Map();
 function flushOutbox() {
   return queueJob(async () => {
+    let sent = 0;
+    const issues = [];
     for (const item of await outboxAll()) {
       try { await sendItem(item, outboxPut); }
-      catch (e) { logError('send', e); }
+      catch (e) { logError('send', e); continue; }
+      if (userSaves.has(item.clientId)) continue;
+      const sync = deliveredSync.get(item.clientId);
+      deliveredSync.delete(item.clientId);
+      if (sync === undefined) continue;
+      issues.push(...syncIssues(sync));
+      if (!(await outboxAll()).some(i => i.clientId === item.clientId)) sent++;
     }
+    // one toast per flush, and only when something was actually delivered: nothing shows while the backend is still down
+    if (issues.length) toast('warn', 'Збережено в застосунку, але не синхронізовано: ' + issues.join(', '));
+    else if (sent) toast('ok', 'Запис надіслано');
   });
+}
+// The outcome of the user's own save, read from the queue after its send attempt has settled
+async function reportSave(clientId) {
+  const sync = deliveredSync.get(clientId);
+  deliveredSync.delete(clientId);
+  const left = (await outboxAll()).find(i => i.clientId === clientId);
+  if (left && !left.saved) toast('warn', 'Сервер не прийняв запис. Він лишився на телефоні й буде надісланий пізніше', { sticky: true });
+  else if (left) toast('warn', 'Текст збережено, аудіо ще не на сервері. Дошлемо пізніше');
+  else if (syncIssues(sync).length) toast('warn', 'Збережено в застосунку, але не синхронізовано: ' + syncIssues(sync).join(', '));
+  else toast('ok', 'Запис збережено');
 }
 // deleting waits for the send in flight, which would otherwise put the item back
 function deletePending(e) {
@@ -2774,20 +2861,24 @@ async function saveEntry() {
     for (const seg of lastSegs || []) {
       if (seg.blob) item.audio.push({ buf: await seg.blob.arrayBuffer(), type: seg.blob.type });
     }
+    userSaves.add(item.clientId);
     await outboxPut(item);
     queued = true;
-  } catch (err) { logError('outbox', err); }
+  } catch (err) { userSaves.delete(item.clientId); logError('outbox', err); }
 
   if (queued) {
     draftClear();
     await mergePending();
     await flushOutbox();
+    userSaves.delete(item.clientId);
+    await reportSave(item.clientId);
   } else {
     // no storage for the queue: send straight away and keep the screen (and the draft) if that fails
     try {
       let whole = true;
       await sendItem(item, async i => { whole = !i.saved; });
-      if (whole) draftClear();
+      if (whole) { draftClear(); await reportSave(item.clientId); }
+      else { deliveredSync.delete(item.clientId); toast('warn', 'Текст збережено, аудіо ще не на сервері. Дошлемо пізніше'); }
     } catch (err) {
       logError('saveEntry', err);
       rvSetState('ready');
