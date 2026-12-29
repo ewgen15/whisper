@@ -20,7 +20,8 @@ jobs:
         continue-on-error: true
         run: |
           for i in 1 2 3; do
-            curl -fsS --max-time 15 "$HEALTH_URL" && exit 0
+            # "db":"down" = the server answers but the database could not be woken
+            body=$(curl -fsS --max-time 15 "$HEALTH_URL") && ! echo "$body" | grep -q '"db": *"down"' && exit 0
             sleep 10
           done
           exit 1
@@ -34,8 +35,8 @@ jobs:
           if [ -z "$existing" ]; then
             gh label create server-down --repo "$GITHUB_REPOSITORY" --color B60205 2>/dev/null || true
             gh issue create --repo "$GITHUB_REPOSITORY" --label server-down \
-              --title "Whisper server is unreachable" \
-              --body "$HEALTH_URL did not answer 3 times in a row ($(date -u +%FT%TZ)). Check the mini PC, Docker and Tailscale Funnel."
+              --title "Whisper server or database is unavailable" \
+              --body "$HEALTH_URL failed 3 times in a row ($(date -u +%FT%TZ)): no answer, or it reports the database as down. Check the mini PC, Docker, Tailscale Funnel and the Supabase project."
           fi
 
       - name: Close the issue when back up

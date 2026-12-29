@@ -776,3 +776,18 @@ def test_a_single_part_shows_only_the_percent(open_app):
     expect(text).not_to_contain_text("частина")
     held[0].fulfill(headers={"access-control-allow-origin": "*"}, json={"text": "текст"})
     expect(page.locator(".rv-prog")).to_be_hidden()
+
+
+def test_a_waking_database_is_shown_and_recording_still_works(open_app):
+    state = ["waking"]
+    page = open_app(init_script=FAKE_MIC)
+    page.route("**/db-status", lambda r: r.fulfill(json={"state": state[0]},
+                                                   headers={"access-control-allow-origin": "*"}))
+    page.evaluate("checkDb()")
+    banner = page.locator("#backendBanner")
+    expect(banner).to_contain_text("База прокидається")
+    page.locator("#recBtn").dispatch_event("click")
+    expect(page.locator("#btnWrap")).to_have_class(re.compile("rec"))
+    state[0] = "ok"
+    page.evaluate("checkDb()")
+    expect(banner).to_be_hidden()

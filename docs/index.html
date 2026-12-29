@@ -1196,7 +1196,7 @@ function fitScreenHeight() {
 }
 fitScreenHeight();
 addEventListener('resize', fitScreenHeight);
-const APP_VERSION = '2026-12-29.e23c09';
+const APP_VERSION = '2026-12-29.af3f99';
 
 /* ── Error log (last 20, localStorage) ────────────── */
 const ERRLOG_KEY = 'diary_errlog';
@@ -1291,17 +1291,39 @@ async function loadEntries() {
   await mergePending();
 }
 
-function setBackendBanner(show) {
+let backendDown = false, dbState = 'ok', dbTimer = null;
+const DB_BANNERS = { waking: 'База прокидається · записувати можна', down: 'База недоступна · записи лишаються тут' };
+function setBackendBanner(show) { backendDown = show; renderBanner(); }
+function renderBanner() {
   let el = document.getElementById('backendBanner');
   if (!el) {
     el = document.createElement('div');
     el.id = 'backendBanner';
     el.style.cssText = 'display:none;position:fixed;top:env(safe-area-inset-top,0);left:0;right:0;z-index:999;background:#5a2040;color:#ffd6e8;font-size:.75rem;text-align:center;padding:6px 12px;letter-spacing:.03em';
-    el.textContent = 'Бекенд недоступний — відкрий налаштування ⚙';
     document.body.appendChild(el);
   }
-  el.style.display = show ? 'block' : 'none';
-  document.body.classList.toggle('has-banner', show);
+  const text = DB_BANNERS[dbState] || (backendDown ? 'Бекенд недоступний — відкрий налаштування ⚙' : '');
+  el.textContent = text;
+  el.style.display = text ? 'block' : 'none';
+  document.body.classList.toggle('has-banner', !!text);
+}
+
+// Asks the backend whether the database is awake (it wakes a paused one). Never blocks anything.
+async function checkDb() {
+  clearTimeout(dbTimer);
+  const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), 30000);
+  let state = null;
+  try {
+    const r = await fetch(`${getBackendUrl()}/db-status`, { headers: authHeaders(), signal: ctl.signal });
+    if (r.ok) state = (await r.json()).state;
+  } catch (e) { logError('dbStatus', e); }
+  clearTimeout(timer);
+  if (!state) { if (dbState !== 'ok') dbTimer = setTimeout(checkDb, 20000); return; }
+  const was = dbState;
+  dbState = state === 'waking' || state === 'down' ? state : 'ok';
+  renderBanner();
+  if (dbState !== 'ok') dbTimer = setTimeout(checkDb, 20000);
+  else if (was !== 'ok') { await loadEntries(); flushOutbox(); }
 }
 
 function esc(v) {
@@ -2318,6 +2340,7 @@ function releaseScreen() {
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState !== 'visible') return;
   flushOutbox();
+  checkDb();
   if (isRecording && !isPaused) { holdScreen(); micCheck(); }
 });
 
@@ -3066,6 +3089,7 @@ document.getElementById('appVer').textContent = 'v' + APP_VERSION;
 btnAnchor.classList.add('visible');
 renderFilters();
 renderHome();
+checkDb();
 rescueLocalEntries()
   .then(loadEntries)
   .then(() => { renderHome(); renderList(ENTRIES); return flushOutbox(); });

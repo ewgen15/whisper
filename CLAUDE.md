@@ -30,13 +30,14 @@ iPhone/Mac ──► PWA  https://ewgen15.github.io/whisper/   (GitHub Pages, п
       PATCH  /entries/id редагування (title,text,tags,mood,… і шкали valence/energy/control: стан перераховується) + оновлення Notion-сторінки та embedding
       DELETE /entries/id видалення; Notion-сторінка архівується, documents/embeddings видаляються
       GET  /stats        дні з настроями й емоційними станами з таблиці documents (для екрана статистики)
-      GET  /health       без авторизації
+      GET  /db-status    стан бази ok|waking|down; приспаний проєкт будить (keepalive.py)
+      GET  /health       без авторизації; поле db — останній відомий стан бази
 ```
 
 | Шар | Де | Примітки |
 |---|---|---|
 | Фронтенд | `docs/index.html` | Один файл, vanilla HTML/CSS/JS, без збірки. `docs/` = корінь GitHub Pages. Інших `.md` у `docs/` не клади — вони стануть публічними |
-| Бекенд | `backend/app/` | `main.py` (роути, middleware), `transcription.py`, `enrichment.py` (промпт + правка тексту), `storage.py` (`entries`, читання для статистики), `integrations.py` (вектор + Notion), `stats.py` (агрегація по днях), `ratelimit.py`, `recorded.py` (recorded_at, client_id) |
+| Бекенд | `backend/app/` | `main.py` (роути, middleware), `transcription.py`, `enrichment.py` (промпт + правка тексту), `storage.py` (`entries`, читання для статистики), `integrations.py` (вектор + Notion), `stats.py` (агрегація по днях), `ratelimit.py`, `recorded.py` (recorded_at, client_id), `keepalive.py` (Supabase не спить) |
 | Тести | `backend/tests/` | Без реальних викликів зовнішніх сервісів |
 | Секрети | `~/whisper/backend/.env` **на сервері** | Ніколи не комітити, не друкувати в чат і не писати в документацію |
 
@@ -85,6 +86,7 @@ docker run --rm -v "$PWD:/repo" -w /repo/backend python:3.11-slim sh -c \
 | `AUDIO_DIR` | куди `/audio` кладе файли (за замовчуванням `/data/audio`; у Docker це `~/whisper/audio` на хості, том із `docker-compose.yml`). Папку треба бекапити |
 | `TRANSCRIBE_BACKEND` | `service` (за замовчуванням) або `local`. `service`: аудіо йде в Transcribator (`TRANSCRIBATOR_URL`, `TRANSCRIBATOR_KEY`); будь-який його збій чи запис довший за 180 с — розпізнає локальна модель. Деталі: `MIGRATION-TO-TRANSCRIBATOR.md` |
 | `TRANSCRIBE_VOCABULARY` | базові терміни через кому для розпізнавання й правки тексту; `vocabulary.py` сам додає назви латиницею, що є щонайменше у двох записах |
+| `SUPABASE_ACCESS_TOKEN` | токен Management API (Project settings: read and write) — щоб відновлювати приспаний проєкт; `KEEPALIVE_RESTORE=false` вимикає відновлення, `KEEPALIVE_ENABLED=false` — фонову перевірку |
 | `VECTOR_ENABLED=true` | `/save` додатково пише в `documents` + `embeddings` |
 | `NOTION_ENABLED=true`, `NOTION_TOKEN`, (`NOTION_DATABASE_ID`) | `/save` додатково створює сторінку в Notion |
 

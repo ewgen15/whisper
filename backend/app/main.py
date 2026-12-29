@@ -13,6 +13,7 @@ from .enrichment import EDIT_LEVELS, PROVIDERS, MissingKeyError, enrich
 from .transcription import transcribe
 from .vocabulary import invalidate as invalidate_vocabulary
 from .integrations import sync_entry, update_remote, delete_remote
+from . import keepalive
 from .ratelimit import RateLimiter
 from .recorded import clean_client_id
 from .scales import SCALES, apply_scales, clean_scale, derive_state
@@ -109,9 +110,21 @@ class SaveRequest(BaseModel):
     entry: dict
 
 
+@app.on_event("startup")
+def start_keepalive():
+    keepalive.start()
+
+
 @app.get("/health")
 def health():
-    return {"status": "ok"}
+    # always 200 while the server is up; "db" is the last known state, for the uptime alert
+    return {"status": "ok", "db": keepalive.current_state()}
+
+
+@app.get("/db-status")
+def db_status():
+    """Asked by the app on launch: a paused database gets woken."""
+    return {"state": keepalive.check()}
 
 
 @app.post("/transcribe")
