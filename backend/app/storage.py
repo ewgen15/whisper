@@ -2,6 +2,7 @@ import os
 from supabase import create_client, Client
 
 from .audio import valid_audio_path
+from .recorded import clean_client_id, parse_recorded_at
 from .scales import PRED_PREFIX, SCALES
 
 _client: Client | None = None
@@ -38,6 +39,13 @@ def save_entry(data: dict) -> dict:
         # client-supplied: only a path our own /audio could have produced is kept
         "audio_path":      data.get("audio_path") if valid_audio_path(data.get("audio_path")) else None,
     }
+    # absent → the database default (the moment of saving)
+    recorded = parse_recorded_at(data.get("recorded_at"))
+    if recorded:
+        row["created_at"] = recorded.isoformat()
+    client_id = clean_client_id(data.get("client_id"))
+    if client_id:
+        row["client_id"] = client_id
     result = get_client().table("entries").insert(row).execute()
     return result.data[0] if result.data else row
 
@@ -76,6 +84,11 @@ def get_stats_rows(page: int = 1000, max_rows: int = 20000) -> list[dict]:
 
 def get_entry(entry_id: int) -> dict | None:
     result = get_client().table("entries").select("*").eq("id", entry_id).execute()
+    return result.data[0] if result.data else None
+
+
+def get_entry_by_client_id(client_id: str) -> dict | None:
+    result = get_client().table("entries").select("*").eq("client_id", client_id).execute()
     return result.data[0] if result.data else None
 
 

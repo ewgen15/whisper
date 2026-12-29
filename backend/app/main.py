@@ -8,15 +8,17 @@ from fastapi.responses import FileResponse, JSONResponse
 from starlette.middleware.base import BaseHTTPMiddleware
 from pydantic import BaseModel
 
-from .audio import MAX_TOTAL_BYTES, AudioError, delete_audio, resolve, store_audio
+from .audio import MAX_TOTAL_BYTES, AudioError, delete_audio, resolve, store_audio, valid_audio_path
 from .enrichment import EDIT_LEVELS, PROVIDERS, MissingKeyError, enrich
 from .transcription import transcribe
 from .integrations import sync_entry, update_remote, delete_remote
 from .ratelimit import RateLimiter
+from .recorded import clean_client_id
 from .scales import SCALES, apply_scales, clean_scale, derive_state
 from .stats import build_stats
 from .storage import (
-    delete_entry, get_entries, get_entry, get_stats_rows, save_entry, set_entry_links, update_entry,
+    delete_entry, get_entries, get_entry, get_entry_by_client_id, get_stats_rows, save_entry, set_entry_links,
+    update_entry,
 )
 
 app = FastAPI(title="Whisper Backend", version="0.1.0")
@@ -99,6 +101,7 @@ class EnrichRequest(BaseModel):
     text: str
     edit_level: str = "full"
     provider: str = "openai"
+    recorded_at: str = ""
 
 
 class SaveRequest(BaseModel):
@@ -142,7 +145,8 @@ async def enrich_text(req: EnrichRequest, request: Request):
     # A key from the app settings overrides the server's own; empty means "use the .env key".
     api_key = request.headers.get(f"x-{req.provider}-key", "").strip() or None
     try:
-        return await run_in_threadpool(enrich, req.text, req.edit_level, req.provider, api_key)
+        return await run_in_threadpool(enrich, req.text, req.edit_level, req.provider, api_key,
+                                       req.recorded_at or None)
     except MissingKeyError as e:
         raise HTTPException(status_code=422, detail=str(e))
     except Exception as e:
@@ -181,10 +185,33 @@ async def entry_audio(entry_id: int):
     return FileResponse(f, media_type="audio/ogg")
 
 
+async def _resent(existing: dict, entry: dict) -> dict:
+    """The entry is already stored: never insert or sync twice, only attach audio that arrived late."""
+    path = entry.get("audio_path")
+    if existing.get("audio_path") or not valid_audio_path(path):
+        return existing
+    return await run_in_threadpool(update_entry, existing["id"], {"audio_path": path}) or existing
+
+
 @app.post("/save")
 async def save(req: SaveRequest):
     entry = apply_scales(req.entry)  # validates the scales and derives emotional_state from them
-    saved = save_entry(entry)
+    client_id = clean_client_id(entry.get("client_id"))
+    if client_id:
+        existing = await run_in_threadpool(get_entry_by_client_id, client_id)
+        if existing:
+            return await _resent(existing, entry)
+    if entry.get("attach_only"):
+        # only meant to add late audio to a saved entry; it was deleted meanwhile, so don't bring it back
+        raise HTTPException(status_code=404, detail="Entry not found")
+    try:
+        saved = save_entry(entry)
+    except Exception:
+        # two sends of the same entry racing: the unique index rejects the second one
+        existing = client_id and await run_in_threadpool(get_entry_by_client_id, client_id)
+        if not existing:
+            raise
+        return await _resent(existing, entry)
     sync, links = await run_in_threadpool(sync_entry, entry)
     if links and saved.get("id") is not None:
         await run_in_threadpool(set_entry_links, saved["id"], links)

@@ -5,6 +5,7 @@ from zoneinfo import ZoneInfo
 
 from openai import OpenAI
 
+from .recorded import parse_recorded_at
 from .scales import SCALES, clean_scale, derive_state
 
 client = OpenAI(api_key=os.environ["OPENAI_API_KEY"])
@@ -201,8 +202,10 @@ def _time_of_day(hour: int) -> str:
     return "Ніч"
 
 
-def enrich(raw_text: str, edit_level: str = "full", provider: str = "openai", api_key: str | None = None) -> dict:
-    now = datetime.now(_TZ)
+def enrich(raw_text: str, edit_level: str = "full", provider: str = "openai", api_key: str | None = None,
+           recorded_at: str | None = None) -> dict:
+    recorded = parse_recorded_at(recorded_at)
+    now = recorded.astimezone(_TZ) if recorded else datetime.now(_TZ)
     source = correct_transcript(raw_text, provider, api_key) if edit_level == "full" else raw_text
     content = _complete(
         provider, api_key, "extract", _SYSTEM_PROMPT,

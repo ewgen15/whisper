@@ -1,15 +1,19 @@
 import logging
 import os
+from zoneinfo import ZoneInfo
 
 import httpx
 from openai import OpenAI
 
+from .recorded import parse_recorded_at
 from .storage import get_client
 
 log = logging.getLogger("whisper.integrations")
 
 NOTION_DB_ID = os.environ.get("NOTION_DATABASE_ID", "1c745674-5b78-80af-aca8-c828db2feb60")
 EMBEDDING_MODEL = "text-embedding-ada-002"
+NOTION_DATE_PROPERTY = "Дата запису"  # "Created time" is set by Notion and cannot be written
+_TZ = ZoneInfo("Europe/Kyiv")
 
 _openai: OpenAI | None = None
 
@@ -86,7 +90,11 @@ def save_vector(entry: dict) -> str | None:
     if not text.strip():
         return None
     sb = get_client()
-    doc = sb.table("documents").insert({**_document_row(entry), "points": _points_text(entry.get("points"))}).execute()
+    row = {**_document_row(entry), "points": _points_text(entry.get("points"))}
+    recorded = parse_recorded_at(entry.get("recorded_at"))
+    if recorded:
+        row["created_at"] = recorded.replace(tzinfo=None).isoformat()  # the column has no zone: naive UTC
+    doc = sb.table("documents").insert(row).execute()
     doc_id = doc.data[0]["id"]
     sb.table("embeddings").insert({
         "content":     text,
@@ -167,6 +175,9 @@ def _notion_props(entry: dict, clear: bool = False) -> dict:
     for notion_name, key in (("Контекст", "context"), ("Проект", "project")):
         if entry.get(key) or clear:
             props[notion_name] = {"rich_text": _rich(entry.get(key) or "")[:1]}
+    recorded = parse_recorded_at(entry.get("recorded_at"))  # only a new entry has it; edits leave the date alone
+    if recorded:
+        props[NOTION_DATE_PROPERTY] = {"date": {"start": recorded.astimezone(_TZ).isoformat(timespec="seconds")}}
     if entry.get("people"):
         props["Ім'я контакта"] = {"rich_text": _rich(", ".join(entry["people"]))[:1]}
     return props

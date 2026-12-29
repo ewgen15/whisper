@@ -1,3 +1,4 @@
+import json
 import re
 
 from conftest import ENRICHED
@@ -436,3 +437,122 @@ SEED_CHECK = """() => new Promise(resolve => {
     q.onsuccess = () => resolve(q.result > 0);
   };
 })"""
+
+
+CORS = {"access-control-allow-origin": "*", "access-control-allow-headers": "*", "access-control-allow-methods": "*"}
+
+
+def backend_route(page, name, handler):
+    """Overrides one endpoint of the mocked backend."""
+    def handle(route):
+        if route.request.method == "OPTIONS":
+            return route.fulfill(status=204, headers=CORS)
+        return handler(route)
+
+    page.route(f"https://backend.test/{name}", handle)
+
+
+def down(route):
+    route.fulfill(status=503, body="down", headers=CORS)
+
+
+def accept(saved):
+    def handle(route):
+        entry = json.loads(route.request.post_data)["entry"]
+        saved.append(entry)
+        route.fulfill(json={**entry, "id": 100, "created_at": entry.get("recorded_at")}, headers=CORS)
+    return handle
+
+
+OUTBOX = """() => new Promise(resolve => {
+  const req = indexedDB.open('whisper-outbox', 1);
+  req.onsuccess = () => {
+    const q = req.result.transaction('items').objectStore('items').getAll();
+    q.onsuccess = () => resolve(q.result.map(i => ({ saved: i.saved, audio: i.audio.length })));
+  };
+})"""
+
+
+def test_a_failed_save_stays_queued_across_reloads_and_is_sent_later(open_app):
+    page = review_ready(open_app)
+    backend_route(page, "save", down)
+    backend_route(page, "audio", down)
+    page.locator("#rvSave").click()
+    expect(page.locator("#review")).not_to_have_class(re.compile("active"))
+    expect(page.locator("#homeEntries")).to_contain_text("не надіслано")
+
+    page.reload()  # the server list loads fine and must not wipe the unsent entry
+    expect(page.locator("#homeEntries")).to_contain_text("Відновлена думка")
+    expect(page.locator("#homeEntries")).to_contain_text("не надіслано")
+    expect(page.locator("#review")).not_to_have_class(re.compile("active"))  # not offered as a draft a second time
+    assert page.evaluate(OUTBOX) == [{"saved": False, "audio": 1}]
+
+    saved = []
+    backend_route(page, "save", accept(saved))
+    backend_route(page, "audio", lambda r: r.fulfill(json={"audio_path": "2026/10/x.opus"}, headers=CORS))
+    page.evaluate("flushOutbox()")
+    expect(page.locator("#homeEntries")).not_to_contain_text("не надіслано")
+    assert len(saved) == 1 and saved[0]["client_id"] and saved[0]["recorded_at"]
+    assert saved[0]["audio_path"] == "2026/10/x.opus"
+    assert page.evaluate(OUTBOX) == []
+
+
+def test_audio_that_failed_to_upload_is_kept_and_attached_later(open_app):
+    page = review_ready(open_app)
+    saved = []
+    backend_route(page, "save", accept(saved))
+    backend_route(page, "audio", down)
+    page.locator("#rvSave").click()
+    expect(page.locator("#review")).not_to_have_class(re.compile("active"))
+    expect(page.locator("#homeEntries")).not_to_contain_text("не надіслано")  # the text is on the server
+    assert page.evaluate(OUTBOX) == [{"saved": True, "audio": 1}]
+
+    backend_route(page, "audio", lambda r: r.fulfill(json={"audio_path": "2026/10/x.opus"}, headers=CORS))
+    page.evaluate("flushOutbox()")
+    page.wait_for_function("ENTRIES.some(e => e.audioPath === '2026/10/x.opus')")
+    assert saved[-1]["attach_only"] is True and saved[-1]["client_id"] == saved[0]["client_id"]
+    assert page.evaluate(OUTBOX) == []
+
+
+def test_an_unsent_entry_can_be_deleted_but_not_edited(open_app):
+    page = review_ready(open_app)
+    backend_route(page, "save", down)
+    page.locator("#rvSave").click()
+    expect(page.locator("#homeEntries")).to_contain_text("не надіслано")
+    page.locator("#homeEntries .entry-card", has_text="Відновлена думка").click()
+    expect(page.locator(".det-pending")).to_be_visible()
+    expect(page.locator("#detEdit")).to_be_hidden()
+    page.on("dialog", lambda d: d.accept())
+    page.locator("#detail .hdr-btn.danger").click()
+    expect(page.locator("#homeEntries")).not_to_contain_text("Відновлена думка")
+    assert page.evaluate(OUTBOX) == []
+
+
+def test_entries_older_versions_left_only_in_the_cache_are_rescued(open_app):
+    local = {"id": 1700000000000, "title": "Старий локальний", "text": "текст", "local": True,
+             "createdAt": "2026-10-01T10:00:00Z", "mood": [], "tags": []}
+    seed = f"if (!sessionStorage.seeded) {{ sessionStorage.seeded = 1; localStorage.setItem('diary_entries', {json.dumps(json.dumps([local]))}); }}"
+    page = open_app(init_script=seed)
+    page.wait_for_function("ENTRIES.some(e => e.id === 99)")  # the mocked /save answered with id 99
+    assert page.saves[0]["client_id"] == "legacy-1700000000000"
+    assert page.saves[0]["recorded_at"] == "2026-10-01T10:00:00Z"
+
+
+def test_the_recording_time_travels_from_record_to_enrich_and_save(open_app):
+    page = open_app(init_script=FAKE_MIC)
+    bodies = []
+
+    def enrich(route):
+        bodies.append(json.loads(route.request.post_data))
+        route.fulfill(json=ENRICHED, headers=CORS)
+
+    backend_route(page, "enrich", enrich)
+    page.locator("#recBtn").dispatch_event("click")
+    expect(page.locator("#btnWrap")).to_have_class(re.compile("rec"))
+    page.wait_for_timeout(1200)
+    before_stop = page.evaluate("new Date(Date.now() - 1000).toISOString()")
+    page.locator("#recBtn").dispatch_event("click")
+    expect(page.locator("#rvSave")).to_be_enabled()
+    page.locator("#rvSave").click()
+    expect(page.locator("#review")).not_to_have_class(re.compile("active"))
+    assert bodies[0]["recorded_at"] == page.saves[0]["recorded_at"] < before_stop

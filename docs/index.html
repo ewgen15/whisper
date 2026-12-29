@@ -193,7 +193,10 @@ body.has-banner .hdr {
   border: 1px solid rgba(30,16,40,0.3); opacity: 0.4;
 }
 .sync i.on { background: var(--plum); color: var(--cream); border-color: var(--plum); opacity: 0.7; }
-.sync i.warn { border-color: rgba(170,90,50,0.9); color: rgba(140,70,30,1); opacity: 1; }
+.sync i.warn { border-color: rgba(170,90,50,0.9); color: rgba(140,70,30,1); opacity: 1; width: auto; padding: 0 6px; border-radius: 999px; white-space: nowrap; }
+.hdr-btn[hidden] { display: none; }
+.det-pending { margin: 0 0 10px; padding: 10px 12px; border: 1px solid rgba(170,90,50,0.6); border-radius: 12px; font-size: .78rem; line-height: 1.4; }
+.det-pending button { display: block; margin-top: 8px; min-height: 36px; padding: 0 14px; border: 0; border-radius: 10px; background: var(--plum); color: var(--cream); font: inherit; }
 .card-meta {
   font-size: 0.67rem;
   letter-spacing: 0.02em;
@@ -807,7 +810,7 @@ body.has-banner .hdr {
     </button>
     <div class="rv-hdr-mid"><div class="rv-hdr-t">Запис</div><div class="rv-hdr-s" id="detHdrS"></div></div>
     <div class="hdr-actions">
-      <button class="hdr-btn" aria-label="Редагувати" onclick="openEdit()">
+      <button class="hdr-btn" id="detEdit" aria-label="Редагувати" onclick="openEdit()">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
       </button>
       <button class="hdr-btn danger" aria-label="Видалити" onclick="deleteCurrent()">
@@ -1136,7 +1139,7 @@ function fitScreenHeight() {
 }
 fitScreenHeight();
 addEventListener('resize', fitScreenHeight);
-const APP_VERSION = '2026-10-27.dfbd34';
+const APP_VERSION = '2026-12-28.3627b3';
 
 /* ── Error log (last 20, localStorage) ────────────── */
 const ERRLOG_KEY = 'diary_errlog';
@@ -1216,6 +1219,7 @@ async function loadEntries() {
       _lastLoadCount = ENTRIES.length;
       try { localStorage.setItem('diary_entries', JSON.stringify(data)); } catch {}
       setBackendBanner(false);
+      await mergePending();
       return;
     }
     _lastLoadError = `HTTP ${res.status}`;
@@ -1227,6 +1231,7 @@ async function loadEntries() {
   logError('loadEntries', _lastLoadError || 'backend unavailable');
   try { ENTRIES = JSON.parse(localStorage.getItem('diary_entries') || '[]').map(normalizeEntry); }
   catch { ENTRIES = []; }
+  await mergePending();
 }
 
 function setBackendBanner(show) {
@@ -1271,6 +1276,7 @@ function normalizeEntry(e) {
     notionId:       e.notion_page_id || null,
     docId:          e.document_id   || null,
     local:          !!(e._local || e.local),
+    clientId:       e.client_id || null,
   };
 }
 
@@ -1645,6 +1651,7 @@ function saveSettings() {
     }
   } catch {}
   closeSettings();
+  flushOutbox();  // a corrected address or key may be what the queue was waiting for
 }
 
 /* ── Helpers ───────────────────────────────────────── */
@@ -1677,7 +1684,7 @@ function whenLabel(iso) {
 }
 
 function syncDots(e) {
-  if (e.local) return '<span class="sync" title="Збережено лише на пристрої"><i class="warn">!</i></span>';
+  if (e.local) return '<span class="sync" title="Збережено лише на пристрої"><i class="warn">не надіслано</i></span>';
   return `<span class="sync"><i class="${e.notionId ? 'on' : ''}" title="Notion">N</i><i class="${e.docId ? 'on' : ''}" title="Вектор">V</i></span>`;
 }
 
@@ -1816,6 +1823,7 @@ function renderDetail(id) {
   if (!e) return false;
   currentDetailId = id;
   detStopAudio();
+  document.getElementById('detEdit').hidden = e.local;  // the server doesn't have it yet, so there is nothing to PATCH
   const vals = { valence: e.valence, energy: e.energy, control: e.control };
   const pred = [e.predValence, e.predEnergy, e.predControl].every(v => v !== null)
     ? { valence: e.predValence, energy: e.predEnergy, control: e.predControl } : null;
@@ -1831,6 +1839,8 @@ function renderDetail(id) {
       <div class="rv-bars" id="detBars">${waveHtml()}</div>
       <span class="rv-dur">${esc(e.duration)}</span>
     </div><div class="det-msg" id="detMsg" hidden></div>` : ''}
+    ${e.local ? `<div class="det-pending">Ще не надіслано: запис і аудіо лежать на цьому пристрої.
+      <button type="button" onclick="flushOutbox()">Надіслати зараз</button></div>` : ''}
     <div class="rv-paper">
       <div class="rv-title ro">${esc(e.title)}</div>
       <div class="rv-text ro">${esc(e.text)}</div>
@@ -1861,7 +1871,7 @@ bindScaleEditor(document.getElementById('edScales'), edRender);
 
 function openEdit() {
   const e = currentEntry();
-  if (!e) return;
+  if (!e || e.local) return;
   edScale = { valence: e.valence, energy: e.energy, control: e.control };
   edPred = [e.predValence, e.predEnergy, e.predControl].every(v => v !== null)
     ? { valence: e.predValence, energy: e.predEnergy, control: e.predControl } : null;
@@ -1924,9 +1934,11 @@ async function saveEdit() {
 
 async function deleteCurrent() {
   const e = currentEntry();
+  if (e && e.local) { deletePending(e); return; }
   if (!e || !confirm(`Видалити запис «${e.title}»?\nВін зникне і з Notion та векторної бази.`)) return;
   try {
     const r = await apiEntry('DELETE', e.id);
+    await forgetQueued(e.id);
     ENTRIES = ENTRIES.filter(x => x.id !== e.id);
     renderHome(); filterEntries();
     goBack();
@@ -1984,9 +1996,9 @@ async function draftTx(stores, mode, fn) {
   });
 }
 function draftGuard(p) { return p.catch(e => { logError('draft', e); }); }
-const draftStart  = mime => draftGuard(draftTx(['chunks', 'meta'], 'readwrite', tx => {
+const draftStart  = (mime, rec) => draftGuard(draftTx(['chunks', 'meta'], 'readwrite', tx => {
   tx.objectStore('chunks').clear();
-  tx.objectStore('meta').put({ mime, elapsed: 0, texts: {} }, 'cur');
+  tx.objectStore('meta').put({ mime, elapsed: 0, texts: {}, ...rec }, 'cur');
 }));
 // ArrayBuffers, not Blobs: Safari has lost Blobs stored in IndexedDB (private mode, purged backing files)
 const draftAppend = (seg, blob) => draftGuard(blob.arrayBuffer().then(buf =>
@@ -2023,9 +2035,164 @@ async function draftLoad() {
     const segments = [...bySeg.entries()].sort((a, b) => a[0] - b[0])
       .map(([idx, bufs]) => ({ idx, blob: new Blob(bufs, { type: mime }), text: idx in texts ? texts[idx] : null, promise: null }))
       .filter(s => s.blob.size);
-    return segments.length ? { segments, elapsed: (meta && meta.elapsed) || 0 } : null;
+    return segments.length ? {
+      segments, elapsed: (meta && meta.elapsed) || 0,
+      clientId: meta && meta.clientId, recordedAt: meta && meta.recordedAt,
+    } : null;
   } catch (e) { logError('draft', e); return null; }
 }
+
+/* ── Outbox (entries the server hasn't confirmed) ──── */
+// «Зберегти» moves the entry and its audio here before anything is sent. It leaves only when the server has both,
+// so a dead backend, a failed audio upload or a killed app never loses it. A separate database from the draft:
+// the next recording overwrites the draft, never the outbox.
+let draftRec = null;   // { clientId, recordedAt } of the recording being made or reviewed
+function newId() {
+  return (crypto.randomUUID && crypto.randomUUID()) ||
+    Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 12);
+}
+const newRec = () => ({ clientId: newId(), recordedAt: new Date().toISOString() });
+
+let _outDb = null;
+function outboxDb() {
+  if (!_outDb) {
+    _outDb = new Promise((resolve, reject) => {
+      const req = indexedDB.open('whisper-outbox', 1);
+      req.onupgradeneeded = () => req.result.createObjectStore('items', { keyPath: 'clientId' });
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => { _outDb = null; reject(req.error); };
+    });
+  }
+  return _outDb;
+}
+async function outboxTx(mode, fn) {
+  const db = await outboxDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction('items', mode);
+    const req = fn(tx.objectStore('items'));
+    tx.oncomplete = () => resolve(req.result);
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error);
+  });
+}
+const outboxPut = item => outboxTx('readwrite', st => st.put(item));
+const outboxDel = id => outboxTx('readwrite', st => st.delete(id));
+async function outboxAll() {
+  try { return (await outboxTx('readonly', st => st.getAll())).sort((a, b) => a.queuedAt - b.queuedAt); }
+  catch (e) { logError('outbox', e); return []; }
+}
+
+const pendingEntry = item => normalizeEntry({
+  ...item.payload, id: -item.queuedAt, client_id: item.clientId, created_at: item.payload.recorded_at, _local: true,
+});
+
+// Unsent entries are shown in the list next to the server's ones, never written into its cache.
+async function mergePending() {
+  const known = new Set(ENTRIES.filter(e => !e.local).map(e => e.clientId).filter(Boolean));
+  const pending = (await outboxAll()).filter(i => !i.saved && !known.has(i.clientId)).map(pendingEntry);
+  ENTRIES = ENTRIES.filter(e => !e.local);
+  if (!pending.length) return;
+  const at = e => Date.parse(e.createdAt) || 0;
+  ENTRIES = [...ENTRIES, ...pending].sort((a, b) => at(b) - at(a));
+}
+
+function refreshViews() {
+  renderHome();
+  filterEntries();
+}
+
+async function postJson(path, body, ms) {
+  const ctrl = new AbortController(), timer = setTimeout(() => ctrl.abort(), ms);
+  try {
+    return await fetch(`${getBackendUrl()}${path}`, {
+      method: 'POST', headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(body), signal: ctrl.signal,
+    });
+  } finally { clearTimeout(timer); }
+}
+
+// One queued entry: audio first, then the text. A failed audio upload doesn't hold the text back;
+// the item stays (saved: true) and the same client_id attaches the audio later.
+async function sendItem(item, keep) {
+  if (!item.audioPath && item.audio.length) {
+    item.audioPath = await uploadAudio(item.audio.map(a => ({ blob: new Blob([a.buf], { type: a.type }) })));
+    if (item.audioPath) await keep(item);
+    else if (item.saved) return;
+  }
+  const res = await postJson('/save', { entry: {
+    ...item.payload, client_id: item.clientId,
+    ...(item.audioPath ? { audio_path: item.audioPath } : {}),
+    ...(item.saved ? { attach_only: true } : {}),
+  } }, 60000);
+  if (item.saved && res.status === 404) { await outboxDel(item.clientId); return; }  // deleted meanwhile
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const row = normalizeEntry(await res.json());
+
+  const wasOpen = currentDetailId === -item.queuedAt;
+  const i = ENTRIES.findIndex(e => e.id === row.id || e.id === -item.queuedAt);
+  if (i < 0) ENTRIES.unshift(row); else ENTRIES[i] = row;
+  if (item.audio.length && !item.audioPath) await keep({ ...item, saved: true, serverId: row.id });
+  else await outboxDel(item.clientId).catch(e => logError('outbox', e));
+  refreshViews();
+  if (wasOpen) renderDetail(row.id);
+}
+
+// Sends run one at a time; every call re-reads the queue, so an entry added meanwhile is not skipped.
+let outboxChain = Promise.resolve();
+function queueJob(job) {
+  outboxChain = outboxChain.then(job).catch(e => logError('outbox', e));
+  return outboxChain;
+}
+function flushOutbox() {
+  return queueJob(async () => {
+    for (const item of await outboxAll()) {
+      try { await sendItem(item, outboxPut); }
+      catch (e) { logError('send', e); }
+    }
+  });
+}
+// deleting waits for the send in flight, which would otherwise put the item back
+function deletePending(e) {
+  if (!confirm(`Видалити запис «${e.title}»?\nВін ще не надісланий, тож зникне назавжди разом з аудіо.`)) return;
+  queueJob(async () => {
+    const item = (await outboxAll()).find(i => -i.queuedAt === e.id);
+    if (!item || item.saved) return;  // sent meanwhile: the list now holds the server entry
+    await outboxDel(item.clientId);
+    ENTRIES = ENTRIES.filter(x => x.id !== e.id);
+    refreshViews();
+    goBack();
+  });
+}
+const forgetQueued = serverId => queueJob(async () => {
+  for (const i of await outboxAll()) if (i.serverId === serverId) await outboxDel(i.clientId);
+});
+
+// Older versions kept a failed save only in the list cache, which the next successful load wiped.
+async function rescueLocalEntries() {
+  try {
+    const cached = JSON.parse(localStorage.getItem('diary_entries') || '[]');
+    const local = cached.filter(e => e && (e.local || e._local));
+    if (!local.length) return;
+    for (const e of local) {
+      await outboxPut({
+        clientId: `legacy-${e.id}`, queuedAt: e.id, audio: [], audioPath: null, saved: false,
+        payload: {
+          title: e.title, text: e.text, mood: e.mood, tags: e.tags, duration: e.duration,
+          entry_type: e.entry_type || e.entryType, time_of_day: e.time_of_day || e.timeOfDay,
+          emotional_state: e.emotional_state || e.emotionalState, physical_state: e.physical_state || e.physicalState,
+          context: e.context, project: e.project,
+          date_label: e.date_label || e.date, month_label: e.month_label || e.month,
+          recorded_at: e.created_at || e.createdAt, valence: e.valence, energy: e.energy, control: e.control,
+          pred_valence: e.pred_valence ?? e.predValence, pred_energy: e.pred_energy ?? e.predEnergy,
+          pred_control: e.pred_control ?? e.predControl,
+        },
+      });
+    }
+    localStorage.setItem('diary_entries', JSON.stringify(cached.filter(e => !local.includes(e))));
+  } catch (e) { logError('rescue', e); }
+}
+
+window.addEventListener('online', () => flushOutbox());
 
 /* ── Recording ─────────────────────────────────────── */
 recBtn.addEventListener('click', () => isRecording ? stopRecording() : startRecording());
@@ -2045,7 +2212,9 @@ function releaseScreen() {
   wakeLock = null;
 }
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible' && isRecording && !isPaused) { holdScreen(); micCheck(); }
+  if (document.visibilityState !== 'visible') return;
+  flushOutbox();
+  if (isRecording && !isPaused) { holdScreen(); micCheck(); }
 });
 
 // A pause ends the current segment (a standalone audio file) and sends it for transcription right away;
@@ -2154,7 +2323,8 @@ async function startRecording() {
     await openMic();
     segments = []; segCounter = 0; segPending = Promise.resolve();
     beginSegment();
-    draftStart(mediaRecorder.mimeType || 'audio/webm');
+    draftRec = newRec();
+    draftStart(mediaRecorder.mimeType || 'audio/webm', draftRec);
   } catch {
     closeMic();
     alert('Не вдалося отримати доступ до мікрофону.\nПеревір дозволи в Safari.');
@@ -2465,7 +2635,7 @@ function openReview(segs, title) {
   rvLists = { mood: [], tags: [] };
   rvScale = { valence: null, energy: null, control: null }; rvPred = null;
   rv('rvHdrT').textContent = title || 'Новий запис';
-  rv('rvHdrS').textContent = new Date().toLocaleString('uk', { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' });
+  rv('rvHdrS').textContent = new Date(draftRec.recordedAt).toLocaleString('uk', { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' });
   rv('rvDur').textContent = fmt(elapsed);
   rv('rvTitle').value = ''; rv('rvText').value = '';
   [...rv('rvSeg').children].forEach(b => b.classList.toggle('on', b.dataset.v === 'edited'));
@@ -2481,7 +2651,9 @@ async function uploadAudio(segs) {
   try {
     const fd = new FormData();
     blobs.forEach((b, i) => fd.append('files', b, `part${i}.webm`));
-    const r = await fetch(`${getBackendUrl()}/audio`, { method: 'POST', body: fd, headers: authHeaders() });
+    const ctrl = new AbortController(), timer = setTimeout(() => ctrl.abort(), 120000);
+    const r = await fetch(`${getBackendUrl()}/audio`, { method: 'POST', body: fd, headers: authHeaders(), signal: ctrl.signal })
+      .finally(() => clearTimeout(timer));
     if (!r.ok) throw new Error(`Audio: ${r.status}`);
     return (await r.json()).audio_path || null;
   } catch (e) {
@@ -2530,7 +2702,7 @@ async function processEntry(segs) {
     const en = await fetch(`${url}/enrich`, {
       method: 'POST',
       headers: enrichHeaders(),
-      body: JSON.stringify({ text, edit_level: getPref('edit'), provider: getPref('provider') })
+      body: JSON.stringify({ text, edit_level: getPref('edit'), provider: getPref('provider'), recorded_at: draftRec.recordedAt })
     });
     if (!en.ok) {
       const detail = await en.json().then(j => j.detail, () => '');
@@ -2562,7 +2734,11 @@ async function recoverDraft() {
   if (isRecording) return;
   const d = await draftLoad();
   if (!d || isRecording) return;
+  // already in the outbox: the app was closed between queueing it and dropping the draft
+  if (d.clientId && (await outboxAll()).some(i => i.clientId === d.clientId)) { draftClear(); return; }
   elapsed = d.elapsed;
+  draftRec = { ...newRec(), ...(d.clientId ? { clientId: d.clientId, recordedAt: d.recordedAt } : {}) };
+  if (!d.clientId) draftMeta(m => ({ ...m, ...draftRec }));  // a draft from an older version
   openReview(d.segments, 'Відновлений запис');
 }
 
@@ -2575,7 +2751,7 @@ async function saveEntry() {
   const text = rvEdited.trim();
   if (!text) { rvView = 'edited'; rvShowText(); rv('rvText').focus(); return; }
 
-  const now = new Date();
+  const recorded = new Date(draftRec.recordedAt);
   const payload = {
     ...enrichedData,
     title:           rv('rvTitle').value.trim() || enrichedData.title || 'Запис',
@@ -2586,46 +2762,50 @@ async function saveEntry() {
     valence: rvScale.valence, energy: rvScale.energy, control: rvScale.control,
     pred_valence: rvPred && rvPred.valence, pred_energy: rvPred && rvPred.energy, pred_control: rvPred && rvPred.control,
     duration:    fmt(elapsed),
-    date_label:  now.toLocaleString('uk',{day:'numeric',month:'long',year:'numeric',hour:'2-digit',minute:'2-digit'}),
-    month_label: monthLabel(now),
+    recorded_at: draftRec.recordedAt,
+    date_label:  recorded.toLocaleString('uk',{day:'numeric',month:'long',year:'numeric',hour:'2-digit',minute:'2-digit'}),
+    month_label: monthLabel(recorded),
   };
   rvSetState('saving');
 
-  // all segments → one file on the server; a failed upload must not block saving the text
-  const audioPath = await uploadAudio(lastSegs);
-  if (audioPath) payload.audio_path = audioPath;
-
+  const item = { clientId: draftRec.clientId, queuedAt: Date.now(), payload, audio: [], audioPath: null, saved: false };
+  let queued = false;
   try {
-    const res = await fetch(`${getBackendUrl()}/save`, {
-      method: 'POST',
-      headers: authHeaders({'Content-Type':'application/json'}),
-      body: JSON.stringify({ entry: payload }),
-    });
-    if (res.ok) {
-      const saved = await res.json();
-      ENTRIES.unshift(normalizeEntry(saved));
-    } else {
-      throw new Error(`HTTP ${res.status}`);
+    for (const seg of lastSegs || []) {
+      if (seg.blob) item.audio.push({ buf: await seg.blob.arrayBuffer(), type: seg.blob.type });
     }
-  } catch (err) {
-    logError('saveEntry', err);
-    // fallback: save locally
-    ENTRIES.unshift(normalizeEntry({ ...payload, id: Date.now(), created_at: now.toISOString(), _local: true }));
-    try { localStorage.setItem('diary_entries', JSON.stringify(ENTRIES)); } catch {}
+    await outboxPut(item);
+    queued = true;
+  } catch (err) { logError('outbox', err); }
+
+  if (queued) {
+    draftClear();
+    await mergePending();
+    await flushOutbox();
+  } else {
+    // no storage for the queue: send straight away and keep the screen (and the draft) if that fails
+    try {
+      let whole = true;
+      await sendItem(item, async i => { whole = !i.saved; });
+      if (whole) draftClear();
+    } catch (err) {
+      logError('saveEntry', err);
+      rvSetState('ready');
+      alert('Не вдалося зберегти. Запис лишається на цьому екрані, спробуй ще раз.');
+      return;
+    }
   }
 
-  // saved remotely or locally with its text: the audio is no longer needed
-  draftClear();
   lastSegs = null;
   enrichedData = null;
   rvRun++;
   closeReview();
-  renderHome();
-  renderList(ENTRIES);
+  refreshViews();
 }
 
 /* ✕ and «Переписати» both throw the recording away, so both ask first */
 function askDiscard(mode) {
+  if (rv('review').dataset.s === 'saving') return;  // the entry is already queued
   rvDiscardMode = mode;
   const re = mode === 'rerecord';
   rv('dcTitle').textContent = re ? 'Переписати запис?' : 'Видалити цей запис?';
@@ -2659,6 +2839,8 @@ document.getElementById('appVer').textContent = 'v' + APP_VERSION;
 btnAnchor.classList.add('visible');
 renderFilters();
 renderHome();
-loadEntries().then(() => { renderHome(); renderList(ENTRIES); });
+rescueLocalEntries()
+  .then(loadEntries)
+  .then(() => { renderHome(); renderList(ENTRIES); return flushOutbox(); });
 recoverDraft();
 </script>
