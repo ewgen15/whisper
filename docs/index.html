@@ -1048,6 +1048,14 @@ body.has-banner .hdr {
     </div>
   </div>
   <div style="margin-bottom:16px">
+    <div class="f-label">Нарізка під час запису</div>
+    <div class="seg" id="segSplit">
+      <button data-v="on" onclick="setPref('split','on')">Увімкнена</button>
+      <button data-v="off" onclick="setPref('split','off')">Вимкнена</button>
+    </div>
+    <div class="f-hint">Кожні ~30 с, на паузі в мовленні, шматок іде на розпізнавання, тож після «стоп» чекати менше. Діє з наступного запису.</div>
+  </div>
+  <div style="margin-bottom:16px">
     <div class="f-label">Редагування тексту</div>
     <div class="seg" id="segEdit">
       <button data-v="none" onclick="setPref('edit','none')">Не чіпати</button>
@@ -1179,7 +1187,7 @@ function fitScreenHeight() {
 }
 fitScreenHeight();
 addEventListener('resize', fitScreenHeight);
-const APP_VERSION = '2026-12-29.867436';
+const APP_VERSION = '2026-12-29.35e21f';
 
 /* ── Error log (last 20, localStorage) ────────────── */
 const ERRLOG_KEY = 'diary_errlog';
@@ -1629,7 +1637,7 @@ async function drawMonthChart(days) {
   }
 }
 
-const PREFS = { lang: ['diary_lang', 'auto', ['auto','uk','en']], edit: ['diary_edit', 'full', ['none','light','full']], provider: ['diary_provider', 'openai', ['openai','anthropic']] };
+const PREFS = { lang: ['diary_lang', 'auto', ['auto','uk','en']], edit: ['diary_edit', 'full', ['none','light','full']], provider: ['diary_provider', 'openai', ['openai','anthropic']], split: ['diary_split', 'on', ['on','off']] };
 const PROVIDER_HINTS = {
   openai: 'Правка: gpt-4o, поля: gpt-4o-mini.',
   anthropic: 'Правка: Claude Sonnet, поля: Claude Haiku.'
@@ -1650,7 +1658,7 @@ function setPref(name, value) {
   renderPrefs();
 }
 function renderPrefs() {
-  for (const [name, id] of [['lang','segLang'], ['edit','segEdit'], ['provider','segProvider']]) {
+  for (const [name, id] of [['lang','segLang'], ['edit','segEdit'], ['provider','segProvider'], ['split','segSplit']]) {
     const cur = getPref(name);
     document.querySelectorAll(`#${id} button`).forEach(b => b.classList.toggle('on', b.dataset.v === cur));
   }
@@ -2313,8 +2321,68 @@ let segChunks = [];       // chunks of the segment being recorded
 let segCounter = 0;
 let segPending = Promise.resolve();   // the segment that is still being finalized after a pause
 
+// Auto-split: after `min` ms a segment ends at the first pause in speech, at `max` ms regardless,
+// and goes to transcription while recording continues. window.__split shortens it in tests.
+const SPLIT = window.__split || { min: 25000, max: 45000, quiet: 400 };
+let splitOn = false, audioCtx = null, micSource = null, analyser = null, splitWatch = null;
+let segStartedAt = 0, quietSince = 0, peakLevel = 0;
+
+// Called straight from the tap: iOS only lets a user gesture start an AudioContext
+function prepareLevels() {
+  try {
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if (!Ctx) return;
+    audioCtx = audioCtx || new Ctx();
+    if (audioCtx.state === 'suspended') audioCtx.resume().catch(e => logError('split', e));
+  } catch (e) { logError('split', e); }
+}
+function attachLevels() {
+  detachLevels();
+  if (!splitOn || !audioCtx) return;
+  try {
+    micSource = audioCtx.createMediaStreamSource(micStream);
+    analyser = audioCtx.createAnalyser();
+    analyser.fftSize = 2048;
+    micSource.connect(analyser);
+  } catch (e) { logError('split', e); detachLevels(); }  // without levels the cut happens at `max`
+}
+function detachLevels() {
+  try { if (micSource) micSource.disconnect(); } catch {}
+  micSource = analyser = null;
+}
+function micLevel() {
+  if (!analyser) return null;
+  const data = new Uint8Array(analyser.fftSize);
+  analyser.getByteTimeDomainData(data);
+  let sum = 0;
+  for (const v of data) sum += ((v - 128) / 128) ** 2;
+  return Math.sqrt(sum / data.length);
+}
+function splitCheck() {
+  if (!isRecording || isPaused || micLost || micRecovering || !mediaRecorder || mediaRecorder.state !== 'recording') return;
+  const now = Date.now(), level = micLevel();
+  // "quiet" is relative to the loudest recent speech; a meter that never heard anything proves nothing
+  peakLevel = Math.max(level || 0, peakLevel * 0.995);
+  const quiet = level !== null && peakLevel > 0.02 && level < Math.max(0.01, peakLevel * 0.2);
+  quietSince = quiet ? quietSince || now : 0;
+  const age = now - segStartedAt;
+  if (age >= SPLIT.max || (age >= SPLIT.min && quietSince && now - quietSince >= SPLIT.quiet)) cutSegment();
+}
+// The next recorder starts in the same tick the old one stops, so no words fall between them
+function cutSegment() {
+  finishSegment();
+  beginSegment();
+}
+// Ends the current segment and sends it; segPending covers every segment still being finalized
+function finishSegment() {
+  const done = endSegment().then(seg => { if (seg) sendSegment(seg); });
+  segPending = Promise.all([segPending, done]);
+  return segPending;
+}
+
 async function openMic() {
   micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  attachLevels();
   micStream.getTracks().forEach(t => {
     t.onended = () => { logError('mic', 'трек мікрофона завершився (iOS перервала запис)'); micCheck(); };
     t.onmute = () => micCheck();
@@ -2355,9 +2423,13 @@ function micCheck() {
   setMicLost(true);
   if (document.visibilityState === 'visible') recoverMic();
 }
-function startMicWatch() { lastChunkAt = Date.now(); clearInterval(micWatch); micWatch = setInterval(micCheck, 1500); }
-function stopMicWatch() { clearInterval(micWatch); micWatch = null; setMicLost(false); }
+function startMicWatch() {
+  lastChunkAt = Date.now(); clearInterval(micWatch); micWatch = setInterval(micCheck, 1500);
+  clearInterval(splitWatch); if (splitOn) splitWatch = setInterval(splitCheck, 100);
+}
+function stopMicWatch() { clearInterval(micWatch); clearInterval(splitWatch); micWatch = splitWatch = null; setMicLost(false); }
 function closeMic() {
+  detachLevels();
   if (micStream) micStream.getTracks().forEach(t => t.stop());
   micStream = null;
 }
@@ -2370,6 +2442,7 @@ function beginSegment() {
   mediaRecorder.onerror = e => logError('mediaRecorder', e.error || 'recorder error');
   mediaRecorder.idx = idx;
   mediaRecorder.start(100);
+  segStartedAt = Date.now(); quietSince = 0;
 }
 
 // Finishes the segment being recorded; resolves with it (null when nothing was captured)
@@ -2406,9 +2479,12 @@ function showPaused(on) {
 }
 
 async function startRecording() {
+  splitOn = getPref('split') === 'on';
+  if (splitOn) prepareLevels();
+  peakLevel = 0;
   try {
     await openMic();
-    segments = []; segCounter = 0; segPending = Promise.resolve();
+    segments = []; segCounter = 0; segPending = sendChain = Promise.resolve();
     beginSegment();
     draftRec = newRec();
     draftStart(mediaRecorder.mimeType || 'audio/webm', draftRec);
@@ -2442,7 +2518,7 @@ function pauseRecording() {
   releaseScreen();
   stopMicWatch();
   draftElapsed(elapsed);
-  segPending = endSegment().then(seg => { if (seg) sendSegment(seg); });
+  finishSegment();
 }
 
 async function resumeRecording() {
@@ -2482,7 +2558,7 @@ async function stopRecording() {
     await endSegment();
   }
   closeMic();
-  openReview(segments.slice());
+  openReview(segments.slice().sort((a, b) => a.idx - b.idx));
 }
 
 /* ── Review screen + transcription ─────────────────── */
@@ -2753,17 +2829,22 @@ async function transcribeSegment(seg) {
   const fd = new FormData();
   fd.append('file', seg.blob, 'recording.webm');
   fd.append('language', getPref('lang'));
-  const tr = await fetch(`${getBackendUrl()}/transcribe`, { method:'POST', body: fd, headers: authHeaders() });
-  if (!tr.ok) throw new Error(`Transcribe: ${tr.status}`);
-  seg.text = (await tr.json()).text || '';
-  draftText(seg.idx, seg.text);
+  const rec = draftRec, ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), 300000);
+  try {
+    const tr = await fetch(`${getBackendUrl()}/transcribe`, { method:'POST', body: fd, headers: authHeaders(), signal: ctl.signal });
+    if (!tr.ok) throw new Error(`Transcribe: ${tr.status}`);
+    seg.text = (await tr.json()).text || '';
+  } finally { clearTimeout(timer); }
+  if (draftRec === rec) draftText(seg.idx, seg.text);  // a late reply must not land in the next recording's draft
   return seg.text;
 }
 
-// Background send on pause; a failure is retried when the entry is processed
+// Background send on a pause or auto-split, one at a time (the transcription service takes a queue of two);
+// a failure is retried when the entry is processed
+let sendChain = Promise.resolve();
 function sendSegment(seg) {
-  seg.promise = transcribeSegment(seg);
-  seg.promise.catch(e => logError('segment', e));
+  seg.promise = sendChain.then(() => transcribeSegment(seg));
+  sendChain = seg.promise.catch(e => logError('segment', e));
 }
 
 async function processEntry(segs) {

@@ -27,9 +27,9 @@ def get_model() -> WhisperModel:
 
 
 def transcribe(audio_bytes: bytes, suffix: str = ".webm", language: str | None = None) -> str:
-    """TRANSCRIBE_BACKEND=service sends audio to Transcribator; anything else, or its failure, stays local."""
+    """Audio goes to Transcribator unless TRANSCRIBE_BACKEND=local; any failure there falls back to the local model."""
     prompt = get_vocabulary()
-    if os.getenv("TRANSCRIBE_BACKEND", "local").strip().lower() == "service":
+    if os.getenv("TRANSCRIBE_BACKEND", "service").strip().lower() == "service":
         url = os.getenv("TRANSCRIBATOR_URL", "").rstrip("/")
         key = os.getenv("TRANSCRIBATOR_KEY", "")
         if url and key:

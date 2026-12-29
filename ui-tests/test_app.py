@@ -670,3 +670,68 @@ def test_only_one_toast_shows_and_a_new_one_replaces_the_old(open_app):
     expect(page.locator(TOAST)).to_have_class(re.compile(r"\bon\b"))
     page.locator(TOAST).click()
     toast_gone(page)
+
+
+# A fake level meter: the test decides how loud the microphone is
+FAKE_LEVELS = """
+window.__level = 0.5;
+window.__split = { min: 600, max: 2500, quiet: 200 };
+window.AudioContext = class {
+  constructor() { this.state = 'running'; window.__ctx = (window.__ctx || 0) + 1; }
+  createMediaStreamSource() { return { connect() {}, disconnect() {} }; }
+  createAnalyser() {
+    return { fftSize: 2048, getByteTimeDomainData(a) { a.fill(128 + Math.round(window.__level * 127)); } };
+  }
+};
+"""
+
+
+def _numbered(calls):
+    def reply(route):
+        calls.append(1)
+        route.fulfill(json={"text": f"частина{len(calls)}"}, headers={"access-control-allow-origin": "*"})
+    return reply
+
+
+def _record(page):
+    page.locator("#recBtn").dispatch_event("click")
+    expect(page.locator("#btnWrap")).to_have_class(re.compile("rec"))
+
+
+def test_a_pause_in_speech_sends_a_segment_while_recording_goes_on(open_app):
+    calls = []
+    page = open_app(transcribe=_numbered(calls), init_script=FAKE_MIC + FAKE_LEVELS)
+    _record(page)
+    page.wait_for_timeout(1000)
+    assert not calls, "speech without a pause is not cut before the limit"
+    page.evaluate("window.__level = 0")
+    page.wait_for_timeout(500)
+    assert len(calls) == 1
+    page.evaluate("window.__level = 0.5")
+    page.wait_for_timeout(200)
+    expect(page.locator("#recState")).to_have_text("Запис")
+    page.locator("#recBtn").dispatch_event("click")
+    expect(page.locator("#rvTitle")).to_have_value("Відновлена думка")
+    assert len(calls) == 2
+
+
+def test_speech_without_pauses_is_cut_at_the_limit(open_app):
+    calls = []
+    page = open_app(transcribe=_numbered(calls), init_script=FAKE_MIC + FAKE_LEVELS)
+    _record(page)
+    page.wait_for_timeout(3200)
+    assert len(calls) == 1
+
+
+def test_splitting_can_be_switched_off(open_app):
+    calls = []
+    page = open_app(transcribe=_numbered(calls), init_script=FAKE_MIC + FAKE_LEVELS)
+    page.evaluate("setPref('split', 'off')")
+    _record(page)
+    page.evaluate("window.__level = 0")
+    page.wait_for_timeout(3200)
+    assert not calls
+    assert page.evaluate("window.__ctx || 0") == 0, "no audio graph when splitting is off"
+    page.locator("#recBtn").dispatch_event("click")
+    expect(page.locator("#rvTitle")).to_have_value("Відновлена думка")
+    assert len(calls) == 1

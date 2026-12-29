@@ -83,7 +83,7 @@ docker run --rm -v "$PWD:/repo" -w /repo/backend python:3.11-slim sh -c \
 | `API_KEY` | якщо задано — усі запити (крім `OPTIONS` і `/health`) вимагають заголовок `X-API-Key`. Користувач вводить його в налаштуваннях застосунку. Бекенд **публічний** (Funnel), тому не вимикай |
 | `ANTHROPIC_API_KEY` | необов'язково: ключ Claude за замовчуванням для `provider=anthropic`. Ключ із налаштувань застосунку (заголовок `X-Anthropic-Key`) має пріоритет. Моделі: `PROVIDERS` в `enrichment.py` (Sonnet — правка, Haiku — поля) |
 | `AUDIO_DIR` | куди `/audio` кладе файли (за замовчуванням `/data/audio`; у Docker це `~/whisper/audio` на хості, том із `docker-compose.yml`). Папку треба бекапити |
-| `TRANSCRIBE_BACKEND` | `local` (за замовчуванням) або `service`: аудіо йде в Transcribator (`TRANSCRIBATOR_URL`, `TRANSCRIBATOR_KEY`); будь-який його збій чи запис довший за 180 с — розпізнає локальна модель. Деталі: `MIGRATION-TO-TRANSCRIBATOR.md` |
+| `TRANSCRIBE_BACKEND` | `service` (за замовчуванням) або `local`. `service`: аудіо йде в Transcribator (`TRANSCRIBATOR_URL`, `TRANSCRIBATOR_KEY`); будь-який його збій чи запис довший за 180 с — розпізнає локальна модель. Деталі: `MIGRATION-TO-TRANSCRIBATOR.md` |
 | `TRANSCRIBE_VOCABULARY` | базові терміни через кому для розпізнавання й правки тексту; `vocabulary.py` сам додає назви латиницею, що є щонайменше у двох записах |
 | `VECTOR_ENABLED=true` | `/save` додатково пише в `documents` + `embeddings` |
 | `NOTION_ENABLED=true`, `NOTION_TOKEN`, (`NOTION_DATABASE_ID`) | `/save` додатково створює сторінку в Notion |

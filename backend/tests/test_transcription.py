@@ -56,3 +56,9 @@ def test_local_by_switch_or_missing_key(env, monkeypatch, name, value):
     monkeypatch.setenv(name, value)
     assert transcription.transcribe(b"audio") == "local"
     assert calls == []
+
+
+def test_the_service_is_the_default(env, monkeypatch):
+    monkeypatch.delenv("TRANSCRIBE_BACKEND")
+    _reply(monkeypatch, body={"text": "remote"})
+    assert transcription.transcribe(b"audio") == "remote"
