@@ -14,6 +14,7 @@ from .transcription import transcribe
 from .vocabulary import invalidate as invalidate_vocabulary
 from .integrations import sync_entry, update_remote, delete_remote
 from . import keepalive
+from .backup_status import backup_state
 from .ratelimit import RateLimiter
 from .recorded import clean_client_id
 from .scales import SCALES, apply_scales, clean_scale, derive_state
@@ -118,7 +119,7 @@ def start_keepalive():
 @app.get("/health")
 def health():
     # always 200 while the server is up; "db" is the last known state, for the uptime alert
-    return {"status": "ok", "db": keepalive.current_state()}
+    return {"status": "ok", "db": keepalive.current_state(), "backup": backup_state()}
 
 
 @app.get("/db-status")

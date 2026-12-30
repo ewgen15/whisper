@@ -11,4 +11,6 @@ services:
     volumes:
       # recordings (Opus), ~/whisper/audio on the server; back this folder up
       - ../audio:/data/audio
+      # status of the nightly server backup (~/backup-status on the server, create it before `up`)
+      - ../../backup-status:/data/backup-status:ro
     restart: unless-stopped

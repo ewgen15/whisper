@@ -31,7 +31,7 @@ iPhone/Mac ──► PWA  https://ewgen15.github.io/whisper/   (GitHub Pages, п
       DELETE /entries/id видалення; Notion-сторінка архівується, documents/embeddings видаляються
       GET  /stats        дні з настроями й емоційними станами з таблиці documents (для екрана статистики)
       GET  /db-status    стан бази ok|waking|down; приспаний проєкт будить (keepalive.py)
-      GET  /health       без авторизації; поле db — останній відомий стан бази
+      GET  /health       без авторизації; поле db — останній відомий стан бази, backup — стан нічного бекапу (ok|failed|stale|unknown)
 ```
 
 | Шар | Де | Примітки |
@@ -72,6 +72,7 @@ docker run --rm -v "$PWD:/repo" -w /repo/backend python:3.11-slim sh -c \
   Використовуй `down` перед `up`, інакше буває «container name conflict / marked for removal». Те саме робить `scripts/deploy.sh`.
 - **CI-джоби:** `backend`, `frontend`, `docker` (збірка образу + `/health`). Вони мають бути *required checks* у branch protection на `main` (налаштовується в GitHub UI).
 - **Алерт:** `.github/workflows/uptime.yml` кожні 15 хв б'є в `/health`; якщо сервер лежить — відкриває issue `server-down` і падає (GitHub надсилає email), коли оживе — закриває issue.
+- **Бекап:** щоночі о 03:30 скрипт сервера (`~/Documents/Kaizen/ops/home-server-backup/`) копіює аудіо, `.env` і дамп Supabase на Google Диск. `.github/workflows/backup-check.yml` раз на добу падає (email), якщо в `/health` `backup` не `ok`.
 - **Rate limit:** `ratelimit.py` + `_GuardMiddleware` у `main.py` (ключ і ліміти в одному місці). Правильний ключ: 120 запитів/хв (`RATE_LIMIT_PER_MIN`); неправильний ключ: 10 спроб/хв на клієнта (`FAILED_AUTH_PER_MIN`) окремим лічильником, щоб флуд сторонніх не вичерпав ліміт власника (за Funnel усі можуть мати одну адресу). `/health` і OPTIONS не лімітуються; 401/429 мають CORS-заголовки (порядок: PNA → CORS → Guard).
 - **Міграція й властивість Notion для `recorded_at`/`client_id`:** `backend/migrations/001_entries_client_id.sql` застосовано в Supabase, а властивість типу Date «Дата запису» додано в Notion-базу — обидва кроки 29.12.2026. Без них весь Notion-синк нових записів падає, тож на новому налаштуванні потрібні обидва. Папка `backend/migrations/` — SQL, які застосовуються вручну.
 - Швидко перевірити код у контейнері без деплою: `cat file.py | ssh … 'docker exec -i backend-diary-backend-1 python -'`.

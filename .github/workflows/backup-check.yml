@@ -1,0 +1,28 @@
+name: Backup check
+
+# Once a day, not in uptime.yml: that one runs every 15 minutes and would send an email each time.
+on:
+  schedule:
+    - cron: '0 6 * * *'
+  workflow_dispatch:
+    inputs:
+      test_email:
+        description: 'Fail on purpose to check that the email arrives'
+        type: boolean
+        default: false
+
+env:
+  HEALTH_URL: ${{ vars.HEALTH_URL || 'https://homeserver.tail54ecf6.ts.net/health' }}
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: The nightly server backup succeeded
+        env:
+          TEST_EMAIL: ${{ inputs.test_email }}
+        run: |
+          if [ "$TEST_EMAIL" = "true" ]; then echo "Test failure requested"; exit 1; fi
+          body=$(curl -fsS --retry 3 --retry-all-errors --max-time 15 "$HEALTH_URL") || { echo "The server does not answer"; exit 1; }
+          echo "$body"
+          echo "$body" | grep -q '"backup": *"ok"' || { echo "Backup is not ok: see ~/backup/backup.log on the server"; exit 1; }

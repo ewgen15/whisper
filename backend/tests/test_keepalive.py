@@ -99,8 +99,8 @@ def test_app_launches_share_one_check_and_health_shows_it(env, monkeypatch):
     fake = api(status="INACTIVE")
     monkeypatch.delenv("API_KEY", raising=False)
     client = TestClient(app)
-    assert client.get("/health").json() == {"status": "ok", "db": "unknown"}
+    assert client.get("/health").json()["db"] == "unknown"
     assert client.get("/db-status").json() == {"state": "waking"}
     fake.status = "ACTIVE_HEALTHY"
     assert client.get("/db-status").json() == {"state": "waking"}, "cached for a minute"
-    assert client.get("/health").json() == {"status": "ok", "db": "waking"}
+    assert client.get("/health").json()["db"] == "waking"
